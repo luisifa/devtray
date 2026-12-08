@@ -449,16 +449,21 @@ fn status(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let statuses = ctx.statuses();
+    let report = ctx.status_report();
     if args.iter().any(|a| a == "--json") {
-        say!("{}", cli::statuses_json(&statuses));
-    } else {
-        say!("{}", cli::statuses_human(&statuses));
-        if let Some(advice) = cli::advice(&statuses) {
+        say!("{}", cli::statuses_json(&report));
+    } else if report.tmux_error.is_none() {
+        say!("{}", cli::statuses_human(&report.services));
+        if let Some(advice) = cli::advice(&report.services) {
             say!("\n{advice}");
         }
     }
-    ExitCode::SUCCESS
+    if let Some(error) = report.tmux_error {
+        eprintln!("无法确认服务状态（tmux 查询失败）：{error}");
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 /// start/stop/restart 共用的入口：解析目标 → 执行 → 打印结果
@@ -668,17 +673,24 @@ fn check() -> ExitCode {
     match load() {
         Ok((_, targets)) => {
             say!("配置解析 : OK（{} 个服务）", targets.len());
-            let snap = tmux::snapshot();
-            let mut prober = tmux::Prober::default();
-            say!("服务状态 :");
-            for t in &targets {
-                say!(
-                    "  {:<26} {:<16} cwd={} 日志={}",
-                    format!("{}/{}", t.project, t.service.name),
-                    prober.state_of(t, &snap).text(),
-                    t.service.cwd,
-                    t.log_path.display()
-                );
+            match tmux::snapshot_result() {
+                Ok(snap) => {
+                    let mut prober = tmux::Prober::default();
+                    say!("服务状态 :");
+                    for t in &targets {
+                        say!(
+                            "  {:<26} {:<16} cwd={} 日志={}",
+                            format!("{}/{}", t.project, t.service.name),
+                            prober.state_of(t, &snap).text(),
+                            t.service.cwd,
+                            t.log_path.display()
+                        );
+                    }
+                }
+                Err(error) => {
+                    say!("服务状态 : 无法确认（tmux 查询失败）");
+                    problems.push(format!("tmux 查询失败：{error}"));
+                }
             }
         }
         Err(e) => {

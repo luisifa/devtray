@@ -35,6 +35,8 @@ pub enum State {
     Ready,
     /// pane 已死（保留中）；None = 被信号杀死（例如我们自己的停止）
     Exited(Option<i32>),
+    /// `list-panes` 失败，且没有上一份可信状态。不是「未启动」。
+    Unknown,
 }
 
 impl State {
@@ -58,6 +60,7 @@ impl State {
             State::Exited(Some(0)) => "✓ 已结束 (0)".into(),
             State::Exited(Some(code)) => format!("✕ 失败 (exit {code})"),
             State::Exited(None) => "■ 已停止".into(),
+            State::Unknown => "？ 状态未知".into(),
         }
     }
 
@@ -71,6 +74,7 @@ impl State {
             State::Exited(Some(0)) => "exited_ok",
             State::Exited(Some(_)) => "exited_failed",
             State::Exited(None) => "exited_signal",
+            State::Unknown => "unknown",
         }
     }
 }
@@ -104,33 +108,30 @@ pub struct PaneInfo {
 
 pub type Snapshot = HashMap<String, PaneInfo>;
 
-/// 可区分"没有 tmux server"和"tmux 查询失败"的版本。
-/// 清理必须先拿到 `Ok`：空表不能证明没有服务在跑。
+/// 可区分「没有 tmux server」和「tmux 查询失败」。
+/// 空表只表示当前没有会话；查询失败必须保持 `Err`，不能当成全部未启动。
 pub fn snapshot_result() -> Result<Snapshot, String> {
-    match run(&[
+    interpret_list_panes(run(&[
         "list-panes",
         "-a",
         "-F",
         "#{session_name}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_pid}",
-    ]) {
+    ]))
+}
+
+/// `list-panes` 的结果。没有 server 是「没有服务在跑」；其它错误原样返回。
+pub(crate) fn interpret_list_panes(result: Result<String, String>) -> Result<Snapshot, String> {
+    match result {
         Ok(out) => Ok(parse_snapshot(&out)),
-        // tmux 没起过 server 是"没有服务在跑"，不是"查询失败"；清理可以继续。
-        Err(e)
-            if e.contains("no server running")
-                || e.contains("no current session")
-                || (e.contains("error connecting to")
-                    && e.contains("No such file or directory")) =>
-        {
-            Ok(HashMap::new())
-        }
+        Err(e) if tmux_server_absent(&e) => Ok(HashMap::new()),
         Err(e) => Err(e),
     }
 }
 
-/// 一次 `list-panes -a` 拿到全部会话状态（每个 tick 只起一个进程）。
-/// 失败时返回空表，只适用于"状态展示"这类可以降级的地方；写操作请用 `snapshot_result`。
-pub fn snapshot() -> Snapshot {
-    snapshot_result().unwrap_or_default()
+fn tmux_server_absent(error: &str) -> bool {
+    error.contains("no server running")
+        || error.contains("no current session")
+        || (error.contains("error connecting to") && error.contains("No such file or directory"))
 }
 
 fn parse_snapshot(out: &str) -> Snapshot {
@@ -358,6 +359,26 @@ mod tests {
         assert!(State::Exited(Some(101)).is_failure());
         assert!(!State::Exited(Some(0)).is_failure());
         assert!(!State::Exited(None).is_failure()); // 信号退出 = 我们自己停的
+        assert!(!State::Unknown.is_live());
+        assert!(!State::Unknown.is_failure());
+        assert_ne!(State::Unknown.token(), "not_started");
+    }
+
+    #[test]
+    fn list_panes_failure_is_not_an_empty_snapshot() {
+        let failed = interpret_list_panes(Err(
+            "tmux list-panes -a -F format 失败：error connecting to /tmp/tmux-1/default (Operation not permitted)"
+                .into(),
+        ));
+        assert!(failed.is_err(), "查询失败不能变成空快照");
+        let message = failed.unwrap_err();
+        assert!(message.contains("Operation not permitted"), "{message}");
+
+        let absent = interpret_list_panes(Err(
+            "tmux list-panes -a 失败：no server running on /tmp/tmux-1/default".into(),
+        ))
+        .expect("没起过 server 才是空快照");
+        assert!(absent.is_empty());
     }
 
     #[test]

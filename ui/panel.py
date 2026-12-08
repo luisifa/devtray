@@ -1132,6 +1132,16 @@ class Panel(ResourcePanelMixin, GitPanelMixin, ServiceAlertsMixin, ShortcutSetti
             self.refresh_logs()
 
     def apply_data(self, data):
+        error = data.get('tmux_error')
+        if error:
+            if getattr(self, '_tmux_error_shown', None) != error:
+                self._tmux_error_shown = error
+                self.notify('无法确认 tmux 状态，已保留当前服务列表，不会当成未启动：' + error, error=True)
+            if self.data.get('services'):
+                self.footer.setText('● tmux 查询失败，显示上次状态')
+                return
+        else:
+            self._tmux_error_shown = None
         self.data = data
         if hasattr(self, 'quick_menu'):
             self.quick_menu.sync(data)

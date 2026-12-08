@@ -124,17 +124,19 @@ pub fn data() -> ExitCode {
         let ctx = cli::Ctx {
             targets: cfg.targets()?,
         };
+        let report = ctx.status_report();
         let mut value: serde_json::Value =
-            serde_json::from_str(&cli::statuses_json(&ctx.statuses()))
-                .map_err(|e| e.to_string())?;
-        for (value, target) in value["services"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .zip(&ctx.targets)
-        {
-            value["port"] = serde_json::json!(target.service.port);
-            value["ready"] = serde_json::json!(target.service.ready);
+            serde_json::from_str(&cli::statuses_json(&report)).map_err(|e| e.to_string())?;
+        if report.tmux_error.is_none() {
+            for (value, target) in value["services"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .zip(&ctx.targets)
+            {
+                value["port"] = serde_json::json!(target.service.port);
+                value["ready"] = serde_json::json!(target.service.ready);
+            }
         }
         value["config"] = serde_json::json!(crate::config_path());
         value["logs_dir"] = serde_json::json!(config::state_dir().join("logs"));
@@ -192,8 +194,14 @@ fn output(result: Result<serde_json::Value, String>) -> ExitCode {
 
 /// Preserve terminal access for interactive dev servers.
 pub fn terminal(target: &config::Target, settings: &config::Settings) -> Result<(), String> {
-    if !tmux::snapshot().contains_key(&target.session) {
-        return Err("此服务没有 tmux 会话；可先启动服务，或查看分类日志中的历史记录。".into());
+    match tmux::snapshot_result() {
+        Ok(snap) if snap.contains_key(&target.session) => {}
+        Ok(_) => {
+            return Err("此服务没有 tmux 会话；可先启动服务，或查看分类日志中的历史记录。".into());
+        }
+        Err(error) => {
+            return Err(format!("无法确认服务状态（tmux 查询失败）：{error}"));
+        }
     }
     let base = crate::terminal::resolve(&settings.terminal).ok_or("找不到终端程序")?;
     crate::terminal::spawn_in(&base, &tmux::attach_cmd(target))

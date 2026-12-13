@@ -19,6 +19,11 @@ def main():
         tmux.write_text(
             "#!/bin/sh\n"
             'printf "%s\\n" "$*" >> "$DEVTRAY_TMUX_LOG"\n'
+            'if [ "$DEVTRAY_TEST_DUPLICATE" = 1 ]; then\n'
+            '  [ "$1" != "list-panes" ] || exit 0\n'
+            '  [ "$1" != "new-session" ] || echo "duplicate session: devtray-app-web" >&2\n'
+            "  exit 1\n"
+            "fi\n"
             'if [ "$1" = "list-panes" ]; then\n'
             '  echo "error connecting to /tmp/tmux-test/default (Operation not permitted)" >&2\n'
             "  exit 1\n"
@@ -34,6 +39,7 @@ def main():
             "[[project.service]]\n"
             'name = "web"\n'
             f'cwd = "{root}"\n'
+            f'log_file = "{root / "service.log"}"\n'
             'cmd = "true"\n'
             "autostart = true\n"
         )
@@ -93,6 +99,17 @@ def main():
         assert result["result"].get("isError") is not True
         calls = log.read_text()
         assert "new-session" not in calls and "kill-session" not in calls, calls
+        service_log = root / "service.log"
+        service_log.write_text("existing service output\n")
+        duplicate = subprocess.run(
+            [BINARY, "start", "app/web"],
+            env=dict(env, DEVTRAY_TEST_DUPLICATE="1"),
+            capture_output=True,
+            text=True,
+        )
+        assert duplicate.returncode != 0 and "duplicate session" in duplicate.stderr, duplicate
+        assert service_log.read_text() == "existing service output\n"
+        assert "kill-session" not in log.read_text()
         print("PASS: list-panes failure is tmux_error and does not rebuild")
 
 

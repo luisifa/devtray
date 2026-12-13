@@ -240,8 +240,6 @@ pub fn start_if_absent(t: &Target) -> Result<(), String> {
 }
 
 fn create_session(t: &Target) -> Result<(), String> {
-    crate::logs::prepare(&t.log_path)?;
-
     let cwd = t.service.cwd.clone();
     let cwd = crate::config::expand_home(&cwd);
     let cwd = cwd.to_string_lossy().into_owned();
@@ -255,6 +253,12 @@ fn create_session(t: &Target) -> Result<(), String> {
         &cwd,
         PLACEHOLDER,
     ])?;
+    // Claim the name before touching the log. A concurrent startup can own
+    // both the session and its log by the time new-session runs.
+    if let Err(error) = crate::logs::prepare(&t.log_path) {
+        let _ = run(&["kill-session", "-t", &t.session]);
+        return Err(error);
+    }
     run(&["set-option", "-w", "-t", &t.session, "remain-on-exit", "on"])?;
     run(&[
         "set-option",

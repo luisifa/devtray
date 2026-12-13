@@ -56,9 +56,14 @@ def main():
         assert body["services"] == [], body
         assert "Operation not permitted" in body["tmux_error"], body
         assert "not_started" not in status.stdout
+        for action in ("start", "stop", "restart"):
+            result = subprocess.run(
+                [BINARY, action, "app/web"], env=env, capture_output=True, text=True
+            )
+            assert result.returncode != 0, result
+            assert "Operation not permitted" in result.stderr, result
         calls = log.read_text() if log.exists() else ""
-        assert "new-session" not in calls and "kill-session" not in calls, calls
-        assert "respawn-pane" not in calls, calls
+        assert all(cmd.startswith("list-panes ") for cmd in calls.splitlines()), calls
 
         payload = (
             json.dumps(

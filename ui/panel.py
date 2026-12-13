@@ -1122,7 +1122,7 @@ class Panel(ResourcePanelMixin, GitPanelMixin, ServiceAlertsMixin, ShortcutSetti
                 self.footer.setText('连接异常 · 正在重试')
                 return
             self.apply_data(data)
-            if manual:
+            if manual and not data.get('tmux_error'):
                 self.notify('服务状态已刷新')
             if getattr(self, "_alert_refresh_needed", False):
                 self._alert_refresh_needed = False
@@ -1134,14 +1134,18 @@ class Panel(ResourcePanelMixin, GitPanelMixin, ServiceAlertsMixin, ShortcutSetti
     def apply_data(self, data):
         error = data.get('tmux_error')
         if error:
-            if getattr(self, '_tmux_error_shown', None) != error:
-                self._tmux_error_shown = error
-                self.notify('无法确认 tmux 状态，已保留当前服务列表，不会当成未启动：' + error, error=True)
+            previous = getattr(self, '_tmux_error_shown', None)
+            self._tmux_error_shown = error
+            if error != previous:
+                self.notify('无法确认 tmux 状态：' + error, error=True)
+            hint = '● tmux 查询失败'
             if self.data.get('services'):
-                self.footer.setText('● tmux 查询失败，显示上次状态')
-                return
-        else:
-            self._tmux_error_shown = None
+                hint += '，显示上次状态'
+            self.footer.setText(hint)
+            if hasattr(self, 'quick_menu'):
+                self.quick_menu.connection.setText('同步异常')
+            return
+        self._tmux_error_shown = None
         self.data = data
         if hasattr(self, 'quick_menu'):
             self.quick_menu.sync(data)

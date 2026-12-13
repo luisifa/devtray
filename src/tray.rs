@@ -514,7 +514,7 @@ impl DevTray {
             StandardItem {
                 label: "启动".into(),
                 icon_name: "media-playback-start".into(),
-                enabled: !state.is_live(),
+                enabled: self.tmux_error.is_none() && !state.is_live(),
                 activate: Box::new(move |_| {
                     let t = start_target.clone();
                     spawn_action(move || crate::cli::start(&t).map(|_| ()));
@@ -529,7 +529,7 @@ impl DevTray {
             StandardItem {
                 label: "停止".into(),
                 icon_name: "process-stop".into(),
-                enabled: state != State::NotStarted,
+                enabled: self.tmux_error.is_none() && state != State::NotStarted,
                 activate: Box::new(move |_| {
                     let t = stop_target.clone();
                     spawn_action(move || crate::cli::stop(&t).map(|_| ()));
@@ -544,6 +544,7 @@ impl DevTray {
             StandardItem {
                 label: "重启".into(),
                 icon_name: "view-refresh".into(),
+                enabled: self.tmux_error.is_none(),
                 activate: Box::new(move |_| {
                     let t = restart_target.clone();
                     spawn_action(move || crate::cli::restart(&t).map(|_| ()));
@@ -983,40 +984,32 @@ pub fn spawn_ticker(handle: Handle<DevTray>) {
 /// 托盘起来后按配置自动拉起服务；已经在跑的（tmux 会话还在）一根手指都不碰。
 /// `list-panes` 失败时不调用 `start`，避免一次抖动就 kill-session 再重建。
 pub fn autostart(targets: &[Target]) {
-    let query = tmux::snapshot_result();
-    if let Err(error) = &query {
-        notify::send(
-            "devtray：无法确认服务状态",
-            &format!("tmux 查询失败，已跳过自动启动，避免重建正在运行的服务：{error}"),
-        );
+    if !targets.iter().any(|target| target.service.autostart) {
+        return;
     }
-    dispatch_autostart(targets, &query, |target| {
+    let query = match tmux::snapshot_result() {
+        Ok(snap) => snap,
+        Err(error) => {
+            notify::send(
+                "devtray：无法确认服务状态",
+                &format!("tmux 查询失败，已跳过自动启动：{error}"),
+            );
+            return;
+        }
+    };
+    for target in autostart_targets(targets, &query) {
         let target = target.clone();
-        spawn_action(move || crate::cli::start(&target).map(|_| ()));
-    });
+        spawn_action(move || tmux::start_if_absent(&target));
+    }
 }
 
-fn autostart_actions<'a>(
+fn autostart_targets<'a>(
     targets: &'a [Target],
-    query: &Result<tmux::Snapshot, String>,
-) -> Result<Vec<&'a Target>, String> {
-    let snap = query.as_ref().map_err(Clone::clone)?;
-    Ok(targets
+    snap: &'a tmux::Snapshot,
+) -> impl Iterator<Item = &'a Target> {
+    targets
         .iter()
         .filter(|target| target.service.autostart && !snap.contains_key(&target.session))
-        .collect())
-}
-
-fn dispatch_autostart<F>(targets: &[Target], query: &Result<tmux::Snapshot, String>, mut start: F)
-where
-    F: FnMut(&Target),
-{
-    let Ok(pending) = autostart_actions(targets, query) else {
-        return;
-    };
-    for target in pending {
-        start(target);
-    }
 }
 
 // dbusmenu interprets a single underscore as an accelerator, including in project names.
@@ -1206,7 +1199,7 @@ cmd = "true"
     }
 
     #[test]
-    fn list_panes_failure_keeps_known_state_and_does_not_call_start() {
+    fn list_panes_failure_keeps_known_state() {
         let mut tray = fixture();
         let ready = tray.targets[0].session.clone();
         let missing = tray.targets[2].session.clone();
@@ -1229,44 +1222,28 @@ cmd = "true"
         );
         assert!(tray.summary().starts_with("tmux 查询失败"));
 
-        let targets = vec![
-            autostart_target("web", true),
-            autostart_target("worker", false),
-        ];
-        let query = Err("tmux list-panes -a -F format 失败：protocol error".into());
-        let mut started = Vec::new();
-        dispatch_autostart(&targets, &query, |target| {
-            started.push(target.service.name.clone());
-        });
-        assert!(
-            started.is_empty(),
-            "list-panes 失败时不能调用 start：{started:?}"
-        );
-        let mut started_when_absent = Vec::new();
-        dispatch_autostart(&targets, &Ok(HashMap::new()), |target| {
-            started_when_absent.push(target.service.name.clone());
-        });
-        assert_eq!(started_when_absent, vec!["web".to_string()]);
         let _ = std::fs::remove_file(&tray.alert_store);
     }
 
-    fn autostart_target(name: &str, autostart: bool) -> Target {
-        Target {
-            project: "app".into(),
-            service: crate::config::Service {
-                name: name.into(),
-                cwd: "/tmp".into(),
-                cmd: "true".into(),
-                autostart,
-                port: None,
-                ready: None,
-                url: None,
-                env: Default::default(),
-                log_file: None,
+    #[test]
+    fn autostart_only_selects_enabled_services_without_sessions() {
+        let mut tray = fixture();
+        tray.targets[0].service.autostart = true;
+        tray.targets[1].service.autostart = true;
+        let snap = [(
+            tray.targets[0].session.clone(),
+            tmux::PaneInfo {
+                dead: false,
+                status: None,
+                pid: 42,
             },
-            session: format!("devtray-app-{name}"),
-            log_path: std::path::PathBuf::from("/tmp/devtray-autostart.log"),
-            ready_re: None,
-        }
+        )]
+        .into_iter()
+        .collect();
+        let pending: Vec<_> = autostart_targets(&tray.targets, &snap)
+            .map(|target| &target.session)
+            .collect();
+        assert_eq!(pending, vec![&tray.targets[1].session]);
+        let _ = std::fs::remove_file(&tray.alert_store);
     }
 }

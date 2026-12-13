@@ -225,6 +225,21 @@ pub fn start(t: &Target) -> Result<(), String> {
     if exists(&t.session) {
         let _ = run(&["kill-session", "-t", &t.session]);
     }
+    create_session(t)
+}
+
+/// Automatic startup can only create a new session. tmux rejects a duplicate
+/// name if another process has created the session since the last snapshot.
+#[cfg(target_os = "linux")]
+pub fn start_if_absent(t: &Target) -> Result<(), String> {
+    let _guard = crate::ops::acquire(Duration::from_secs(5))?;
+    if !snapshot_result()?.contains_key(&t.session) {
+        create_session(t)?;
+    }
+    Ok(())
+}
+
+fn create_session(t: &Target) -> Result<(), String> {
     crate::logs::prepare(&t.log_path)?;
 
     let cwd = t.service.cwd.clone();

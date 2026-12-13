@@ -214,9 +214,14 @@ pub fn statuses_human(statuses: &[ServiceStatus]) -> String {
         .join("\n")
 }
 
-pub fn start(t: &Target) -> Result<String, String> {
+fn service_action<T>(action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let _guard = crate::ops::acquire(std::time::Duration::from_secs(5))?;
-    tmux::start(t)?;
+    tmux::snapshot_result().map_err(|error| format!("无法确认服务状态，已取消操作：{error}"))?;
+    action()
+}
+
+pub fn start(t: &Target) -> Result<String, String> {
+    service_action(|| tmux::start(t))?;
     Ok(format!(
         "已启动 {}/{}（tmux 会话 {}）",
         t.project, t.service.name, t.session
@@ -224,14 +229,12 @@ pub fn start(t: &Target) -> Result<String, String> {
 }
 
 pub fn stop(t: &Target) -> Result<String, String> {
-    let _guard = crate::ops::acquire(std::time::Duration::from_secs(5))?;
-    tmux::stop(t)?;
+    service_action(|| tmux::stop(t))?;
     Ok(format!("已停止 {}/{}", t.project, t.service.name))
 }
 
 pub fn restart(t: &Target) -> Result<String, String> {
-    let _guard = crate::ops::acquire(std::time::Duration::from_secs(5))?;
-    tmux::restart(t)?;
+    service_action(|| tmux::restart(t))?;
     Ok(format!("已重启 {}/{}", t.project, t.service.name))
 }
 

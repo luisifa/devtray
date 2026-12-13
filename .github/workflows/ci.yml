@@ -36,6 +36,7 @@ jobs:
         run: |
           python3 tests/native_inventory.py
           python3 tests/mcp.py
+          python3 tests/tmux_query_failure.py
           python3 tests/interaction_fixes.py
           python3 tests/service_alerts.py
           python3 tests/keyboard_interaction.py

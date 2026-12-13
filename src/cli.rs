@@ -64,9 +64,30 @@ impl Ctx {
             .collect()
     }
 
-    /// 当前状态快照（一次 tmux 调用 + 每个服务各自的探测）
+    /// 当前状态。tmux 查询失败时 `services` 为空并带 `tmux_error`，不会把每个服务标成未启动。
+    pub fn status_report(&self) -> StatusReport {
+        self.status_report_from(tmux::snapshot_result())
+    }
+
+    pub fn status_report_from(&self, query: Result<tmux::Snapshot, String>) -> StatusReport {
+        match query {
+            Ok(snap) => StatusReport {
+                services: self.statuses_in(&snap),
+                tmux_error: None,
+            },
+            Err(error) => StatusReport {
+                services: Vec::new(),
+                tmux_error: Some(error),
+            },
+        }
+    }
+
+    /// 查询失败时返回空列表，而不是一串 `not_started`。需要错误正文时用 `status_report`。
     pub fn statuses(&self) -> Vec<ServiceStatus> {
-        let snap = tmux::snapshot();
+        self.status_report().services
+    }
+
+    fn statuses_in(&self, snap: &tmux::Snapshot) -> Vec<ServiceStatus> {
         let mut prober = Prober::default();
         let acknowledgements = crate::alerts::Acknowledgements::load_at(
             &crate::alerts::store_path(&crate::config_path()),
@@ -74,7 +95,7 @@ impl Ctx {
         self.targets
             .iter()
             .map(|t| {
-                let state = prober.state_of(t, &snap);
+                let state = prober.state_of(t, snap);
                 let failure_token = snap.get(&t.session).and_then(crate::alerts::failure_token);
                 let alert_acknowledged = failure_token
                     .as_deref()
@@ -99,6 +120,11 @@ impl Ctx {
             })
             .collect()
     }
+}
+
+pub struct StatusReport {
+    pub services: Vec<ServiceStatus>,
+    pub tmux_error: Option<String>,
 }
 
 pub struct ServiceStatus {
@@ -163,10 +189,18 @@ impl ServiceStatus {
     }
 }
 
-/// 状态汇总（给 MCP/skill 用的一句话结论）
-pub fn statuses_json(statuses: &[ServiceStatus]) -> String {
-    let items: Vec<String> = statuses.iter().map(|s| s.json()).collect();
-    format!(r#"{{"services":[{}]}}"#, items.join(","))
+/// 状态汇总（给 MCP/skill 用的一句话结论）。
+/// 查询失败时带 `tmux_error`，且 `services` 里不会出现 `not_started`。
+pub fn statuses_json(report: &StatusReport) -> String {
+    let items: Vec<String> = report.services.iter().map(|s| s.json()).collect();
+    match &report.tmux_error {
+        Some(error) => format!(
+            r#"{{"services":[{}],"tmux_error":{}}}"#,
+            items.join(","),
+            json_str(error)
+        ),
+        None => format!(r#"{{"services":[{}]}}"#, items.join(",")),
+    }
 }
 
 pub fn statuses_human(statuses: &[ServiceStatus]) -> String {
@@ -180,9 +214,14 @@ pub fn statuses_human(statuses: &[ServiceStatus]) -> String {
         .join("\n")
 }
 
-pub fn start(t: &Target) -> Result<String, String> {
+fn service_action<T>(action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let _guard = crate::ops::acquire(std::time::Duration::from_secs(5))?;
-    tmux::start(t)?;
+    tmux::snapshot_result().map_err(|error| format!("无法确认服务状态，已取消操作：{error}"))?;
+    action()
+}
+
+pub fn start(t: &Target) -> Result<String, String> {
+    service_action(|| tmux::start(t))?;
     Ok(format!(
         "已启动 {}/{}（tmux 会话 {}）",
         t.project, t.service.name, t.session
@@ -190,14 +229,12 @@ pub fn start(t: &Target) -> Result<String, String> {
 }
 
 pub fn stop(t: &Target) -> Result<String, String> {
-    let _guard = crate::ops::acquire(std::time::Duration::from_secs(5))?;
-    tmux::stop(t)?;
+    service_action(|| tmux::stop(t))?;
     Ok(format!("已停止 {}/{}", t.project, t.service.name))
 }
 
 pub fn restart(t: &Target) -> Result<String, String> {
-    let _guard = crate::ops::acquire(std::time::Duration::from_secs(5))?;
-    tmux::restart(t)?;
+    service_action(|| tmux::restart(t))?;
     Ok(format!("已重启 {}/{}", t.project, t.service.name))
 }
 
@@ -467,5 +504,41 @@ mod tests {
         assert!(ctx.resolve("backend").unwrap_err().contains("有歧义"));
         assert!(ctx.resolve("nope").unwrap_err().contains("找不到服务"));
         assert!(ctx.resolve("devtray-p1-backend").is_ok());
+    }
+
+    #[test]
+    fn list_panes_failure_is_tmux_error_not_not_started() {
+        let cfg: Config = toml::from_str(
+            r#"
+            [[project]]
+            name = "app"
+            [[project.service]]
+            name = "web"
+            cwd = "/tmp"
+            cmd = "true"
+            autostart = true
+        "#,
+        )
+        .unwrap();
+        let ctx = Ctx {
+            targets: cfg.targets().unwrap(),
+        };
+        let failed = ctx.status_report_from(Err(
+            "tmux list-panes -a -F format 失败：protocol error".into(),
+        ));
+        let json = statuses_json(&failed);
+        assert!(failed.services.is_empty());
+        assert_eq!(
+            failed.tmux_error.as_deref(),
+            Some("tmux list-panes -a -F format 失败：protocol error")
+        );
+        assert!(json.contains("tmux_error"), "{json}");
+        assert!(!json.contains("not_started"), "{json}");
+
+        let absent = ctx.status_report_from(Ok(tmux::Snapshot::new()));
+        assert!(absent.tmux_error.is_none());
+        assert_eq!(absent.services.len(), 1);
+        assert_eq!(absent.services[0].state, State::NotStarted);
+        assert!(statuses_json(&absent).contains("not_started"));
     }
 }

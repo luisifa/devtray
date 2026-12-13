@@ -405,7 +405,9 @@ class QuickMenu(QWidget):
             for name, items in groups.items():
                 self.projects[name].update_services(items)
         self.project_count.setText(f'项目  /  {len(groups):02d}')
-        if data.get('config'):
+        if getattr(self.owner, '_tmux_error_shown', None):
+            self.connection.setText('同步异常')
+        elif data.get('config'):
             self.connection.setText('● 已同步')
         self.filter_projects()
 

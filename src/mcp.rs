@@ -88,7 +88,7 @@ fn tools() -> Value {
             },
             {
                 "name": "devtray_status",
-                "description": "列出 devtray 托管的所有开发服务及其状态。agent 在启停前应先调它确认目标名。state 取值：not_started / running / starting / ready / exited_ok / exited_failed / exited_signal。",
+                "description": "列出 devtray 托管的所有开发服务及其状态。agent 在启停前应先调它确认目标名。state 取值：not_started / running / starting / ready / exited_ok / exited_failed / exited_signal。若响应含 tmux_error，表示 list-panes 失败，services 为空，服务状态未知，不要启动或重启。",
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
             },
             {
@@ -291,10 +291,14 @@ fn run_tool(name: &str, args: &Value) -> Result<String, String> {
     let ctx = Ctx::load()?;
 
     if name == "devtray_status" {
-        let statuses = ctx.statuses();
+        let report = ctx.status_report();
         let mut body: Value =
-            serde_json::from_str(&cli::statuses_json(&statuses)).map_err(|e| e.to_string())?;
-        if let Some(advice) = cli::advice(&statuses) {
+            serde_json::from_str(&cli::statuses_json(&report)).map_err(|e| e.to_string())?;
+        if let Some(error) = &report.tmux_error {
+            body["advice"] = json!(format!(
+                "tmux 查询失败，不能判断服务是否在跑，不要启动或重启：{error}"
+            ));
+        } else if let Some(advice) = cli::advice(&report.services) {
             body["advice"] = json!(advice);
         }
         return serde_json::to_string_pretty(&body).map_err(|e| e.to_string());

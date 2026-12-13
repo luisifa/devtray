@@ -53,6 +53,20 @@ class PanelTests(unittest.TestCase):
         APP.processEvents()
         self.directory.cleanup()
 
+    def test_tmux_refresh_failure_keeps_rows_without_success_notice(self):
+        panel = self.panel
+        original = panel.data
+        notices = []
+        panel.notify = lambda message, error=False: notices.append((message, error))
+        panel.request = lambda args, done, **kwargs: done(
+            {'services': [], 'tmux_error': 'permission denied'}, None
+        )
+        panel.refresh(manual=True)
+        self.assertIs(panel.data, original)
+        self.assertIn('显示上次状态', panel.footer.text())
+        self.assertEqual(len(notices), 1)
+        self.assertTrue(notices[0][1])
+
     def test_inventory_refresh_and_failure_preserve_snapshot(self):
         w = self.panel
         snapshot = {'platform': 'windows', 'architecture': 'x86_64', 'collected_at': 1,
